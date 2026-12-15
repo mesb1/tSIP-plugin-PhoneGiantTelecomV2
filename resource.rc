@@ -1,0 +1,29 @@
+#include <windows.h> // include for version info constants
+
+//VERSIONINFO
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILETYPE VFT_APP
+{
+  BLOCK "StringFileInfo"
+	 {
+		 BLOCK "080904E4"
+		 {
+			 VALUE "CompanyName", "tomeko.net"
+			 VALUE "FileVersion", "0.1"
+			 VALUE "FileDescription", "Giant Telecom USB DECT phone plugin v2 (GE 28300 / 1878 SKYLINK 2-in-1)"
+			 VALUE "InternalName", ""
+			 VALUE "LegalCopyright", ""
+			 VALUE "LegalTrademarks", ""
+			 VALUE "OriginalFilename", ""
+			 VALUE "ProductName", ""
+			 VALUE "ProductVersion", "0.1"
+		 }
+	 }
+  BLOCK "VarFileInfo"
+	 {
+		 VALUE "Translation", 0x0809, 1252
+	 }
+}
