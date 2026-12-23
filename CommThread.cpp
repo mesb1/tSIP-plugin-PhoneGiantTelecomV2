@@ -231,38 +231,6 @@ std::string Utf8ToDisplay(const std::string &s) {
 }
 
 /** \brief User part of SIP URI, e.g. "123" from "sip:123@host;transport=udp" */
-/** \brief Ask tSIP for a list (SearchContacts / GetHistory)
-
-    tSIP was seen answering the same request with only the first entry (1 contact instead of 4, 0 / 1 history entries
-    instead of 13 / 9) and with the full list a moment later. An answer smaller than the previous one is therefore
-    asked for again (3 tries in total, 100 ms apart) and the largest one is used; an answer that stays smaller is accepted.
-    \return 0 if an answer was received
-*/
-int InvokeList(const char *method, const Json::Value &params, const char *key, unsigned int previousCount, Json::Value &best) {
-    int bestStatus = -1;
-    unsigned int bestCount = 0;
-    for (unsigned int attempt = 0; attempt < 3; attempt++) {
-        Json::Value result;
-        DWORD t0 = GetTickCount();
-        int status = HostInvoke(method, params, &result);
-        unsigned int count = (status == 0 && result[key].isArray()) ? static_cast<unsigned int>(result[key].size()) : 0;
-        LOG("Giant: %s: attempt %u, status %d, %u item(s) returned by tSIP in %u ms (previous load: %u)", method, attempt + 1, status, count,
-            static_cast<unsigned int>(GetTickCount() - t0), previousCount);
-        if (status == 0 && (bestStatus != 0 || count > bestCount)) {
-            best = result;
-            bestStatus = 0;
-            bestCount = count;
-        } else if (bestStatus != 0) {
-            bestStatus = status;
-        }
-        if (status == 0 && count >= previousCount)
-            break;
-        if (attempt < 2)
-            Sleep(100);
-    }
-    return bestStatus;
-}
-
 std::string NumberFromUri(std::string uri) {
     size_t pos = uri.find('<');
     if (pos != std::string::npos)
@@ -828,21 +796,15 @@ unsigned int PageSize(unsigned int start, unsigned int count, unsigned int total
 }   // namespace
 
 void GiantPhone::LoadContacts(void) {
-    unsigned int previousCount = static_cast<unsigned int>(contacts.size());
     contacts.clear();
     Json::Value params(Json::objectValue);
     params["query"] = "";
     params["limit"] = 200;      // tSIP maximum
     Json::Value result;
-    int invokeStatus = InvokeList("SearchContacts", params, "contacts", previousCount, result);
+    int invokeStatus = HostInvoke("SearchContacts", params, &result);
     const Json::Value &jc = result["contacts"];
     if (invokeStatus != 0 || !jc.isArray())
         return;
-    for (unsigned int i=0; i<jc.size() && i<30; i++) {
-        const Json::Value &c = jc[i];
-        LOG("Giant:   tSIP contact %u: [%s], %u number(s)", i, c["name"].isString() ? c["name"].asCString() : "?",
-            c["numbers"].isArray() ? static_cast<unsigned int>(c["numbers"].size()) : 0u);
-    }
     std::vector<std::pair<std::string, std::string> > list;   // name, number
     for (unsigned int i=0; i<jc.size(); i++) {
         const Json::Value &c = jc[i];
@@ -871,14 +833,13 @@ void GiantPhone::LoadContacts(void) {
 
 void GiantPhone::LoadCallLog(unsigned int type) {
     std::vector<LogEntry> &entries = callLogs[type];
-    unsigned int previousCount = static_cast<unsigned int>(entries.size());
     entries.clear();
     Json::Value params(Json::objectValue);
     params["limit"] = 200;      // tSIP maximum
     params["filter"] = (type == LOG_MISSED) ? "missed" : ((type == LOG_ANSWERED) ? "incoming" : "outgoing");
     Json::Value result;
     LOG("Giant: loading call log, filter %s", params["filter"].asCString());
-    int invokeStatus = InvokeList("GetHistory", params, "entries", previousCount, result);
+    int invokeStatus = HostInvoke("GetHistory", params, &result);
     const Json::Value &je = result["entries"];
     if (invokeStatus != 0 || !je.isArray())
         return;

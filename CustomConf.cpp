@@ -7,7 +7,7 @@ CustomConf::CustomConf(void):
     vid(0x0FD1),
     pid(0x0004),
     userStatus(1),
-    logPackets(true),
+    logPackets(false),
     statusInterval(2000),
     statusBit1(false),
     statusBit0(false),

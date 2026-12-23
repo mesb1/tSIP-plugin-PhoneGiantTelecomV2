@@ -87,7 +87,7 @@ The `customConf` section has the same fields (names, values and defaults) as in 
 |---|---|---|
 | `vid`, `pid` | 4049, 4 | USB VID/PID (0x0FD1:0x0004) |
 | `userStatus` | 1 | Skype status shown on handset (1 = online) |
-| `logPackets` | true | log every message (attach the log when reporting problems) |
+| `logPackets` | false | log every message (enable and attach the log when reporting problems) |
 | `statusInterval` | 2000 | F8D7 period [ms] |
 | `statusBit0`, `statusBit1` | false | set 0x01 / 0x02 in F8D7 (both make the handset show "PC unavailable") |
 | `statusOverride` | -1 | 0..255: send this raw F8D7 byte |

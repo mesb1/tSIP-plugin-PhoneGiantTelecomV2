@@ -9,7 +9,7 @@ WINDRES = $(CROSS)windres
 OUTDIR  ?= bin/Release
 OBJDIR  ?= obj/Release
 
-CXXFLAGS += -O2 -Wall -fshort-enums -DBUILD_DLL -Ijsoncpp/include
+CXXFLAGS += -O2 -Wall -DBUILD_DLL -Ijsoncpp/include
 LDFLAGS  += -shared -s -static -Wl,--add-stdcall-alias
 
 SRCS = CommThread.cpp CustomConf.cpp HidDevice.cpp Log.cpp PluginV2.cpp Utils.cpp \
