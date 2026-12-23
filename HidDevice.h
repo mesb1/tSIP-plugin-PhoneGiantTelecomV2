@@ -28,9 +28,14 @@ namespace nsHidDevice {
         HANDLE hEventObject;
         void* pOverlapped;
         GUID hidGuid;        /* GUID for HID driver */
-        std::string path;
+        std::string path;       ///< device path for logging only (non-ASCII characters escaped)
+        std::wstring pathW;     ///< real device path (wide: instance ID may contain non-ASCII characters, e.g. under Wine)
+        std::string diag;       ///< text description of last Open() enumeration (for troubleshooting)
+        bool rawMode;           ///< device opened as Unix hidraw node (Wine), reports have no report ID byte
+        int rawInLen;           ///< input report length (with report ID byte) in raw mode
+        int rawOutLen;          ///< output report length (with report ID byte) in raw mode
 
-        int CreateReadWriteHandles(std::string path);
+        int CreateReadWriteHandles(const std::wstring &path);
 
         HidDevice(const HidDevice& source) {};
         HidDevice& operator=(const HidDevice&);
@@ -72,6 +77,24 @@ namespace nsHidDevice {
 
         std::string GetPath(void) {
             return path;
+        }
+
+        void ClearDiagnostics(void) {
+            diag.clear();
+        }
+
+        /** \brief Alternative to Open() for Wine: opens Unix /dev/hidrawN node directly using Wine's \\?\unix\ path prefix.
+            Needed when Wine exposes the device with a HID path that CreateFile rejects (non-ASCII characters
+            from a bad USB serial number string in the device instance ID).
+            \param VID, PID      device to look for in /sys/class/hidraw/hidrawN/device/uevent
+            \param device        explicit node, e.g. "/dev/hidraw0"; empty = autodetect by VID/PID
+            \param minInputReportLen  minimum input report length (with report ID byte) expected from the device
+        */
+        int OpenUnixHidraw(int VID, int PID, const std::string &device, int minInputReportLen);
+
+        /** \brief Text description of what the last Open() found: HID interfaces, open errors, VID/PID, report lengths */
+        std::string GetDiagnostics(void) {
+            return diag;
         }
 
 

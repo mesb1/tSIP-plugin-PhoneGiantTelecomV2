@@ -94,7 +94,10 @@ HidDevice::HidDevice():
         handle(INVALID_HANDLE_VALUE),
         readHandle(INVALID_HANDLE_VALUE),
         writeHandle(INVALID_HANDLE_VALUE),
-        hEventObject(NULL)
+        hEventObject(NULL),
+        rawMode(false),
+        rawInLen(0),
+        rawOutLen(0)
 {
     pOverlapped = new OVERLAPPED;
     HidD_GetHidGuid(&hidGuid);
@@ -112,17 +115,41 @@ void HidDevice::GetHidGuid(GUID *guid)
     *guid = hidGuid;
 }
 
+/** Converts device path to printable ASCII, non-ASCII / control characters are shown as \\uXXXX */
+static std::string PathForLog(const wchar_t *p)
+{
+    std::string out;
+    char buf[8];
+    for (; *p; p++) {
+        if (*p >= 0x20 && *p < 0x7F) {
+            out += static_cast<char>(*p);
+        } else {
+            sprintf(buf, "\\u%04X", static_cast<unsigned int>(*p));
+            out += buf;
+        }
+    }
+    return out;
+}
+
 int HidDevice::Open(int VID, int PID, char *vendorName, char *productName, int minInputReportLen)
 {
+    rawMode = false;
     HDEVINFO                            deviceInfoList;
     SP_DEVICE_INTERFACE_DATA            deviceInfo;
-    SP_DEVICE_INTERFACE_DETAIL_DATA     *deviceDetails = NULL;
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W   *deviceDetails = NULL;
     DWORD                               size;
     int                                 i, openFlag = 0;  /* may be FILE_FLAG_OVERLAPPED */
     int                                 errorCode = E_ERR_NOTFOUND;
     HIDD_ATTRIBUTES                     deviceAttributes;
 
+    char tmp[64];
+    diag.clear();
     deviceInfoList = SetupDiGetClassDevs(&hidGuid, NULL, NULL, DIGCF_PRESENT | DIGCF_INTERFACEDEVICE);
+    if (deviceInfoList == INVALID_HANDLE_VALUE) {
+        sprintf(tmp, "SetupDiGetClassDevs failed, error %lu", GetLastError());
+        diag += tmp;
+        diag += "\n";
+    }
     deviceInfo.cbSize = sizeof(deviceInfo);
     for (i=0;;i++)
     {
@@ -131,34 +158,61 @@ int HidDevice::Open(int VID, int PID, char *vendorName, char *productName, int m
             CloseHandle(handle);
             handle = INVALID_HANDLE_VALUE;
         }
-        if (!SetupDiEnumDeviceInterfaces(deviceInfoList, 0, &hidGuid, i, &deviceInfo))
+        if (!SetupDiEnumDeviceInterfaces(deviceInfoList, 0, &hidGuid, i, &deviceInfo)) {
+            sprintf(tmp, "%d HID interface(s) enumerated", i);
+            diag += tmp;
+            diag += "\n";
             break;
+        }
         // check actual size to allocate buffer
-        SetupDiGetDeviceInterfaceDetail(deviceInfoList, &deviceInfo, NULL, 0, &size, NULL);
+        SetupDiGetDeviceInterfaceDetailW(deviceInfoList, &deviceInfo, NULL, 0, &size, NULL);
         if (deviceDetails != NULL)
             free(deviceDetails);
-        deviceDetails = (SP_DEVICE_INTERFACE_DETAIL_DATA*)malloc(size);
-        deviceDetails->cbSize = sizeof(*deviceDetails);
+        deviceDetails = (SP_DEVICE_INTERFACE_DETAIL_DATA_W*)malloc(size);
+        // documented value: 6 (DWORD + one WCHAR) for 32-bit, 8 for 64-bit; sizeof() may include padding with some compilers
+#ifdef _WIN64
+        deviceDetails->cbSize = 8;
+#else
+        deviceDetails->cbSize = 6;
+#endif
         // call using allocated buffer
-        SetupDiGetDeviceInterfaceDetail(deviceInfoList, &deviceInfo, deviceDetails, size, &size, NULL);
+        SetupDiGetDeviceInterfaceDetailW(deviceInfoList, &deviceInfo, deviceDetails, size, &size, NULL);
 
         // note: writing/reading may be unsupported
-        handle = CreateFile(deviceDetails->DevicePath, GENERIC_READ|GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, openFlag, NULL);
+        // wide API: device instance ID may contain non-ASCII characters (e.g. garbage serial number string under Wine),
+        // which are lost in ANSI conversion and make CreateFileA fail with ERROR_INVALID_NAME
+        handle = CreateFileW(deviceDetails->DevicePath, GENERIC_READ|GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, openFlag, NULL);
         if (handle == INVALID_HANDLE_VALUE)
         {
+            diag += PathForLog(deviceDetails->DevicePath);
+            sprintf(tmp, ": CreateFile failed, error %lu", GetLastError());
+            diag += tmp;
+            diag += "\n";
             continue;
         }
 
         // check VID + PID
         deviceAttributes.Size = sizeof(deviceAttributes);
-        HidD_GetAttributes(handle, &deviceAttributes);
-        if (deviceAttributes.VendorID != VID || deviceAttributes.ProductID != PID)
+        deviceAttributes.VendorID = 0;
+        deviceAttributes.ProductID = 0;
+        BOOL attrOk = HidD_GetAttributes(handle, &deviceAttributes);
+        diag += PathForLog(deviceDetails->DevicePath);
+        sprintf(tmp, ": VID:PID %04X:%04X%s", deviceAttributes.VendorID, deviceAttributes.ProductID,
+            attrOk ? "" : " (HidD_GetAttributes failed)");
+        diag += tmp;
+        if (deviceAttributes.VendorID != VID || deviceAttributes.ProductID != PID) {
+            diag += "\n";
             continue;
+        }
 
         if (minInputReportLen > 0)
         {
             int inLen = 0, outLen = 0, featLen = 0;
-            if (GetReportLengths(inLen, outLen, featLen) != 0 || inLen < minInputReportLen)
+            int lenStatus = GetReportLengths(inLen, outLen, featLen);
+            sprintf(tmp, ", report lengths in %d out %d feature %d%s\n", inLen, outLen, featLen,
+                lenStatus != 0 ? " (HidP_GetCaps failed)" : "");
+            diag += tmp;
+            if (lenStatus != 0 || inLen < minInputReportLen)
                 continue;
         }
 
@@ -192,8 +246,9 @@ int HidDevice::Open(int VID, int PID, char *vendorName, char *productName, int m
 
     if (handle != INVALID_HANDLE_VALUE)
     {
-        path = deviceDetails->DevicePath;
-        errorCode = CreateReadWriteHandles(deviceDetails->DevicePath);
+        path = PathForLog(deviceDetails->DevicePath);
+        pathW = deviceDetails->DevicePath;
+        errorCode = CreateReadWriteHandles(pathW);
     }
 
     SetupDiDestroyDeviceInfoList(deviceInfoList);
@@ -202,9 +257,9 @@ int HidDevice::Open(int VID, int PID, char *vendorName, char *productName, int m
     return errorCode;
 }
 
-int HidDevice::CreateReadWriteHandles(std::string path)
+int HidDevice::CreateReadWriteHandles(const std::wstring &path)
 {
-    writeHandle = CreateFile (path.c_str(), GENERIC_WRITE,
+    writeHandle = CreateFileW (path.c_str(), GENERIC_WRITE,
         FILE_SHARE_READ|FILE_SHARE_WRITE,
         (LPSECURITY_ATTRIBUTES)NULL,
         OPEN_EXISTING,
@@ -212,7 +267,7 @@ int HidDevice::CreateReadWriteHandles(std::string path)
         NULL);
     if (writeHandle == INVALID_HANDLE_VALUE)
         return E_ERR_IO;
-	readHandle = CreateFile	(path.c_str(), GENERIC_READ,
+	readHandle = CreateFileW	(path.c_str(), GENERIC_READ,
 		FILE_SHARE_READ|FILE_SHARE_WRITE,
 		(LPSECURITY_ATTRIBUTES)NULL,
 		OPEN_EXISTING,
@@ -240,6 +295,12 @@ int HidDevice::CreateReadWriteHandles(std::string path)
 
 int HidDevice::GetReportLengths(int &inputLen, int &outputLen, int &featureLen)
 {
+    if (rawMode) {
+        inputLen = rawInLen;
+        outputLen = rawOutLen;
+        featureLen = 0;
+        return 0;
+    }
     PHIDP_PREPARSED_DATA PreparsedData;
     if (HidD_GetPreparsedData(handle, &PreparsedData) == FALSE)
         return E_ERR_IO;
@@ -256,6 +317,8 @@ int HidDevice::GetReportLengths(int &inputLen, int &outputLen, int &featureLen)
 
 int HidDevice::DumpCapabilities(std::string &dump)
 {
+    if (rawMode)
+        return E_ERR_IO;
     PHIDP_PREPARSED_DATA	PreparsedData;
 
     // returns a pointer to a buffer containing the information about the device's capabilities.
@@ -290,6 +353,7 @@ int HidDevice::DumpCapabilities(std::string &dump)
 
 void HidDevice::Close(void)
 {
+    rawMode = false;
     if (handle != INVALID_HANDLE_VALUE)
     {
         CloseHandle(handle);
@@ -353,7 +417,12 @@ int HidDevice::ReadReport(enum E_REPORT_TYPE type, int id, char *buffer, int *le
     switch (type)
     {
     case E_REPORT_IN:
-        status = ReadFile(readHandle, rcvbuf, *len, &bytesRead, (LPOVERLAPPED)pOverlapped);
+        if (rawMode) {
+            // Unix hidraw read returns report data only, without report ID byte (device does not use numbered reports)
+            status = ReadFile(readHandle, rcvbuf + 1, *len - 1, &bytesRead, (LPOVERLAPPED)pOverlapped);
+        } else {
+            status = ReadFile(readHandle, rcvbuf, *len, &bytesRead, (LPOVERLAPPED)pOverlapped);
+        }
         if( !status )
         {
             if( GetLastError() == ERROR_IO_PENDING )
@@ -399,3 +468,129 @@ int HidDevice::ReadReport(enum E_REPORT_TYPE type, int id, char *buffer, int *le
     return status == 0 ? E_ERR_IO : 0;
 }
 
+
+/* ------------------------------------------------------------------------ */
+/* Unix hidraw access under Wine                                              */
+/* ------------------------------------------------------------------------ */
+
+static std::wstring WidenAscii(const std::string &s)
+{
+    return std::wstring(s.begin(), s.end());
+}
+
+static std::string IntToStr(int v)
+{
+    std::stringstream ss;
+    ss << v;
+    return ss.str();
+}
+
+/** Reads whole (small) file, Wine's \\?\unix\ prefix allows to open Unix files, e.g. sysfs entries */
+static bool ReadSmallFile(const std::wstring &path, std::string &out)
+{
+    out.clear();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    char buf[512];
+    DWORD n = 0;
+    while (out.size() < 8192 && ReadFile(h, buf, sizeof(buf), &n, NULL) && n > 0)
+        out.append(buf, n);
+    CloseHandle(h);
+    return true;
+}
+
+/** Finds input / output report lengths in HID report descriptor: Report Count (0x95, n), Report Size (0x75, 8),
+    Input (0x81) or Output (0x91). Returned lengths include one byte for report ID. */
+static void ParseReportLengths(const std::string &d, int &inLen, int &outLen)
+{
+    for (size_t i = 0; i + 4 < d.size(); i++) {
+        if ((unsigned char)d[i] == 0x95 && (unsigned char)d[i + 2] == 0x75 && (unsigned char)d[i + 3] == 0x08) {
+            int count = (unsigned char)d[i + 1];
+            if ((unsigned char)d[i + 4] == 0x81)
+                inLen = count + 1;
+            else if ((unsigned char)d[i + 4] == 0x91)
+                outLen = count + 1;
+        }
+    }
+}
+
+int HidDevice::OpenUnixHidraw(int VID, int PID, const std::string &device, int minInputReportLen)
+{
+    Close();
+    rawMode = false;
+    diag += "Unix hidraw:\n";
+
+    std::string node;       // e.g. hidraw0
+    int inLen = 0, outLen = 0;
+
+    if (!device.empty()) {
+        size_t pos = device.find_last_of('/');
+        node = (pos == std::string::npos) ? device : device.substr(pos + 1);
+        diag += "using configured device " + device + "\n";
+        std::string desc;
+        if (ReadSmallFile(WidenAscii("\\\\?\\unix\\sys\\class\\hidraw\\" + node + "\\device\\report_descriptor"), desc))
+            ParseReportLengths(desc, inLen, outLen);
+    } else {
+        for (int n = 0; n < 64 && node.empty(); n++) {
+            std::string name = "hidraw" + IntToStr(n);
+            std::string base = "\\\\?\\unix\\sys\\class\\hidraw\\" + name + "\\device\\";
+            std::string uevent;
+            if (!ReadSmallFile(WidenAscii(base + "uevent"), uevent))
+                continue;
+            size_t p = uevent.find("HID_ID=");
+            unsigned int bus = 0, vid = 0, pid = 0;
+            if (p == std::string::npos || sscanf(uevent.c_str() + p, "HID_ID=%x:%x:%x", &bus, &vid, &pid) != 3) {
+                diag += name + ": no HID_ID\n";
+                continue;
+            }
+            std::string line = name + ": VID:PID ";
+            char tmp[32];
+            sprintf(tmp, "%04X:%04X", vid, pid);
+            line += tmp;
+            if ((int)vid != VID || (int)pid != PID) {
+                diag += line + "\n";
+                continue;
+            }
+            int i = 0, o = 0;
+            std::string desc;
+            if (ReadSmallFile(WidenAscii(base + "report_descriptor"), desc))
+                ParseReportLengths(desc, i, o);
+            line += ", report lengths in " + IntToStr(i) + " out " + IntToStr(o) + "\n";
+            diag += line;
+            // descriptor unreadable (0) = accept; otherwise require expected report size (device may have several interfaces)
+            if (i != 0 && i < minInputReportLen)
+                continue;
+            node = name;
+            inLen = i;
+            outLen = o;
+        }
+        if (node.empty()) {
+            diag += "no matching hidraw device found\n";
+            return E_ERR_NOTFOUND;
+        }
+    }
+
+    if (inLen == 0)
+        inLen = minInputReportLen;
+    if (outLen == 0)
+        outLen = minInputReportLen;
+
+    std::string unixPath = "/dev/" + node;
+    std::wstring pathNt = WidenAscii("\\\\?\\unix\\dev\\" + node);
+    int status = CreateReadWriteHandles(pathNt);
+    if (status != 0) {
+        char tmp[64];
+        sprintf(tmp, "opening %s failed, error %lu\n", unixPath.c_str(), GetLastError());
+        diag += tmp;
+        Close();
+        return E_ERR_IO;
+    }
+    diag += "opened " + unixPath + "\n";
+    rawMode = true;
+    rawInLen = inLen;
+    rawOutLen = outLen;
+    path = unixPath;
+    pathW = WidenAscii(unixPath);
+    return 0;
+}

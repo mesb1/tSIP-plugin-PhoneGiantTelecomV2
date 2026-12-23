@@ -20,7 +20,7 @@ bool started = false;
 
 const char metadata[] =
     "{\"name\":\"Giant Telecom USB DECT phone\","
-    "\"version\":\"0.1\","
+    "\"version\":\"0.2\","
     "\"description\":\"GE 28300 / 1878 SKYLINK 2-in-1 Phone (USB 0FD1:0004), experimental\"}";
 
 std::string GetConfigPath(void) {
@@ -127,8 +127,16 @@ void TSIP_V2_CALL OnEvent(const char *type, const char *json) {
     CallEvent ev;
     ev.uid = jv["uid"].isInt() ? jv["uid"].asInt() : (jv["uid"].isUInt() ? (int)jv["uid"].asUInt() : 0);
     ev.stateName = GetString(jv, "stateName");
+    if (ev.stateName.empty() && jv["state"].isInt()) {
+        // fallback: numeric state (enum ua_state_e in tSIP)
+        static const char* const names[] = { "CLOSED", "INCOMING", "OUTGOING", "TRYING", "RINGING", "PROGRESS", "ESTABLISHED" };
+        int st = jv["state"].asInt();
+        if (st >= 0 && st < (int)(sizeof(names)/sizeof(names[0])))
+            ev.stateName = names[st];
+    }
     ev.hasDetails = jv.isMember("incoming");
     ev.incoming = jv["incoming"].isBool() ? jv["incoming"].asBool() : (jv["incoming"].isInt() && jv["incoming"].asInt() != 0);
+    ev.stream = jv["stream"].isBool() && jv["stream"].asBool();
     ev.peer = GetString(jv, "peer");
     ev.peerName = GetString(jv, "peerName");
     ev.resolvedName = GetString(jv, "resolvedName");
@@ -137,7 +145,7 @@ void TSIP_V2_CALL OnEvent(const char *type, const char *json) {
 
 void TSIP_V2_CALL ShowSettings(void *parentHwnd) {
     std::string msg = "Settings: edit customConf section in\n" + GetConfigPath() +
-        "\n(vid, pid, userStatus, logPackets, statusInterval) and restart the plugin.";
+        "\n(see README.md for the list of fields) and restart the plugin.";
     MessageBox((HWND)parentHwnd, msg.c_str(), "Giant Telecom USB DECT phone", MB_ICONINFORMATION);
 }
 

@@ -10,10 +10,11 @@ struct CallEvent
     std::string stateName;  ///< "INCOMING", "OUTGOING", "TRYING", "RINGING", "PROGRESS", "ESTABLISHED", "CLOSED", ...
     bool hasDetails;
     bool incoming;
+    bool stream;            ///< RTP stream (paging TX), not a call
     std::string peer;       ///< peer URI
     std::string peerName;   ///< SIP display name
     std::string resolvedName;
-    CallEvent(void): uid(0), hasDetails(false), incoming(false) {}
+    CallEvent(void): uid(0), hasDetails(false), incoming(false), stream(false) {}
 };
 
 int CommThreadStart(void);
